@@ -31,6 +31,7 @@ static bool x_flag = false;
 static bool c_flag = false;
 static bool v_flag = false;
 static bool n_flag = false;
+static bool p_flag = false;
 
 /* --help gets a value no short option has, so -? is told apart from errors */
 #define OPT_HELP 256
@@ -119,6 +120,7 @@ usage(void)
 {
     printf(_("RPM extraction and creation utility\n"));
     printf(_("Usage: %s [OPTIONS] [.rpm file] [directory]\n"), COMMAND_NAME);
+    printf(_("       %s -xpf PACKAGE.rpm PATH...\n"), COMMAND_NAME);
     printf(_("Options:\n"));
     printf(_("    -t, --list                  List RPM payload contents\n"));
     printf(_("    -c, --create                Create an RPM file\n"));
@@ -131,6 +133,7 @@ usage(void)
     printf(_("    -H FILE, --header=FILE      Use FILE for header.json\n"));
     printf(_("    -P DIR, --payload=DIR       Use DIR for the payload tree\n"));
     printf(_("    -n, --no-payload            Write the metadata and skip the payload\n"));
+    printf(_("    -p, --to-stdout             Write the named payload files to standard output\n"));
     printf(_("    -F NUM, --format=NUM        Write an RPM format NUM package (%d or %d)\n"), RPM_FORMAT_V4, RPM_FORMAT_V6);
     printf(_("    -m, --payload-mtime         Take file timestamps from the payload tree\n"));
     printf(_("    -u, --payload-user          Take file owners from the payload tree\n"));
@@ -144,6 +147,8 @@ usage(void)
     printf(_("A FILE of \"%s\" with -L, -S, or -H writes the JSON to standard output.\n"), OUTPUT_STDOUT);
     printf(_("It may only be used when extracting an RPM.\n"));
     printf(_("The -n option may only be used when extracting an RPM.\n"));
+    printf(_("With -p, -x takes the paths of the payload files to write, such as\n"));
+    printf(_("\"%s -xpf foo.rpm /usr/bin/foo\".  No output tree is created.\n"), COMMAND_NAME);
     printf(_("The -t option always prints the long listing, so -v changes nothing there.\n"));
     printf(_("The -m, -u, -g, -l, -a, -D, -k, and -F options may only be used when creating an RPM.\n"));
     printf(_("The default format is %d.  The format shapes the lead, the signature\n"), RPM_FORMAT_DEFAULT);
@@ -170,7 +175,9 @@ main(int argc, char **argv)
     char *opt = NULL;
     char *first = NULL;
     struct json_paths paths;
-    char *short_opts = "txcvf:O:L:S:H:P:F:muglaDknV";
+    char **members = NULL;
+    size_t nmembers = 0;
+    char *short_opts = "txcvf:O:L:S:H:P:F:muglaDknpV";
     struct option long_opts[] = {
         { "list", no_argument, 0, 't' },
         { "extract", no_argument, 0, 'x' },
@@ -183,6 +190,7 @@ main(int argc, char **argv)
         { "header", required_argument, 0, 'H' },
         { "payload", required_argument, 0, 'P' },
         { "no-payload", no_argument, 0, 'n' },
+        { "to-stdout", no_argument, 0, 'p' },
         { "format", required_argument, 0, 'F' },
         { "payload-mtime", no_argument, 0, 'm' },
         { "payload-user", no_argument, 0, 'u' },
@@ -326,6 +334,9 @@ main(int argc, char **argv)
             case 'n':
                 n_flag = true;
                 break;
+            case 'p':
+                p_flag = true;
+                break;
             case 'F':
                 if (haveformat) {
                     errx(EXIT_FAILURE, _("*** -F already specified; only allowed once"));
@@ -407,6 +418,8 @@ main(int argc, char **argv)
                 v_flag = true;
             } else if (*opt == 'n') {
                 n_flag = true;
+            } else if (*opt == 'p') {
+                p_flag = true;
             } else if (*opt == 'm') {
                 payload_overrides |= PAYLOAD_OVERRIDE_MTIME;
             } else if (*opt == 'u') {
@@ -493,6 +506,13 @@ main(int argc, char **argv)
         errx(EXIT_FAILURE, _("*** missing filename (-f) argument"));
     }
 
+    /* with -p whatever is left names the payload files to write */
+    if (p_flag && optind < argc) {
+        members = &argv[optind];
+        nmembers = (size_t) (argc - optind);
+        optind = argc;
+    }
+
     /* anything left over would be quietly ignored */
     if (optind < argc) {
         errx(EXIT_FAILURE, _("*** unexpected argument \"%s\""), argv[optind]);
@@ -523,6 +543,20 @@ main(int argc, char **argv)
         errx(EXIT_FAILURE, _("*** -n may only be used when extracting an RPM"));
     }
 
+    /* writing to standard output only means something when we extract an RPM */
+    if (!x_flag && p_flag) {
+        errx(EXIT_FAILURE, _("*** -p may only be used when extracting an RPM"));
+    }
+
+    /* -p creates neither metadata nor a payload tree */
+    if (p_flag && (n_flag || output_dir != NULL || paths.lead != NULL || paths.signature != NULL || paths.header != NULL || paths.payload != NULL)) {
+        errx(EXIT_FAILURE, _("*** -p may not be used with -O, -L, -S, -H, -P, or -n"));
+    }
+
+    if (p_flag && nmembers == 0) {
+        errx(EXIT_FAILURE, _("*** -p needs the path of at least one payload file"));
+    }
+
     /* nothing lands in the payload tree when we skip the payload */
     if (n_flag && paths.payload != NULL) {
         warnx(_("*** -P is ignored when -n is specified"));
@@ -540,11 +574,12 @@ main(int argc, char **argv)
 
     /*
      * The status lines go to stdout.  When extracting sends a JSON
-     * file there they go to stderr instead, the way tar(1) does it.
+     * file or payload data there they go to stderr instead, the way
+     * tar(1) does it.
      */
     verbose = v_flag;
 
-    if (x_flag && ((paths.lead != NULL && !strcmp(paths.lead, OUTPUT_STDOUT)) || (paths.signature != NULL && !strcmp(paths.signature, OUTPUT_STDOUT)) || (paths.header != NULL && !strcmp(paths.header, OUTPUT_STDOUT)))) {
+    if (p_flag || (x_flag && ((paths.lead != NULL && !strcmp(paths.lead, OUTPUT_STDOUT)) || (paths.signature != NULL && !strcmp(paths.signature, OUTPUT_STDOUT)) || (paths.header != NULL && !strcmp(paths.header, OUTPUT_STDOUT))))) {
         verbose_out = stderr;
     }
 
@@ -554,6 +589,10 @@ main(int argc, char **argv)
     /* Main operations begin here */
     if (t_flag) {
         if (list_rpm(filename)) {
+            r = EXIT_FAILURE;
+        }
+    } else if (x_flag && p_flag) {
+        if (unpack_to_stdout(filename, members, nmembers)) {
             r = EXIT_FAILURE;
         }
     } else if (x_flag) {
