@@ -117,6 +117,116 @@ write_payload_file(rpmfi fi, struct archive *output, char *buf, const bool writi
     return r;
 }
 
+/* What open_payload() gives back for reading the payload with librpm */
+struct payload_reader {
+    rpmts ts;
+    Header hdr;
+    FD_t fdi;
+    FD_t gzdi;
+    rpmfiles files;
+    rpmfi fi;
+};
+
+/*
+ * Open the package and set up a librpm iterator over its payload.  A
+ * hard link set hands over its content with the first link, so a
+ * hardlink names an earlier entry.  Returns 0 on success and -1 on
+ * failure.  Either way close_payload() frees what was set up.
+ */
+static int
+open_payload(const char *rpm, struct payload_reader *pr)
+{
+    rpmVSFlags vsflags = RPMVSF_MASK_NODIGESTS | RPMVSF_MASK_NOSIGNATURES | RPMVSF_NOHDRCHK;
+    const char *compr = NULL;
+    char *rpmio_flags = NULL;
+    rpmRC rc = RPMRC_OK;
+
+    memset(pr, '\0', sizeof(*pr));
+
+    /* create librpm widgets */
+    pr->ts = rpmtsCreate();
+    rpmtsSetVSFlags(pr->ts, vsflags);
+
+    /* open the package */
+    pr->fdi = Fopen(rpm, "r.ufdio");
+
+    if (pr->fdi == NULL || Ferror(pr->fdi)) {
+        warnx(_("Fopen failed for %s: %s"), rpm, Fstrerror(pr->fdi));
+
+        if (pr->fdi) {
+            Fclose(pr->fdi);
+        }
+
+        pr->fdi = NULL;
+        return -1;
+    }
+
+    rc = rpmReadPackageFile(pr->ts, pr->fdi, rpm, &pr->hdr);
+
+    /* librpm says why, errno here is left over from something else */
+    if (rc == RPMRC_NOTFOUND || rc == RPMRC_FAIL) {
+        warnx(_("*** %s is not a valid RPM"), rpm);
+        Fclose(pr->fdi);
+        pr->fdi = NULL;
+        return -1;
+    }
+
+    /* determine how to read the payload */
+    compr = headerGetString(pr->hdr, RPMTAG_PAYLOADCOMPRESSOR);
+
+    /* default to "gzip" for compr */
+    if (compr == NULL) {
+        compr = "gzip";
+    }
+
+    /* build the flags for librpm */
+    xasprintf(&rpmio_flags, "r.%s", compr);
+
+    /* open the payload */
+    pr->gzdi = Fdopen(pr->fdi, rpmio_flags);
+    free(rpmio_flags);
+
+    if (pr->gzdi == NULL) {
+        warnx("*** Fdopen: %s", Fstrerror(pr->fdi));
+        return -1;
+    }
+
+    pr->files = rpmfilesNew(NULL, pr->hdr, 0, RPMFI_KEEPHEADER);
+
+    if (pr->files == NULL) {
+        warnx("*** rpmfilesNew returned NULL");
+        return -1;
+    }
+
+    /* a hardlink names an earlier entry, so the content comes first */
+    pr->fi = rpmfiNewArchiveReader(pr->gzdi, pr->files, RPMFI_ITER_READ_ARCHIVE_CONTENT_FIRST);
+
+    if (pr->fi == NULL) {
+        warnx("*** rpmfiNewArchiveReader returned NULL");
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Free what open_payload() set up */
+static void
+close_payload(struct payload_reader *pr)
+{
+    if (pr->gzdi) {
+        Fclose(pr->gzdi);
+    } else if (pr->fdi) {
+        Fclose(pr->fdi);
+    }
+
+    rpmfilesFree(pr->files);
+    rpmfiFree(pr->fi);
+    headerFree(pr->hdr);
+    rpmtsFree(pr->ts);
+    memset(pr, '\0', sizeof(*pr));
+    return;
+}
+
 /*
  * Unpack the payload of an RPM in to dest with librpm.  This is the
  * reader for the stripped cpio archive libarchive cannot read, which
@@ -131,13 +241,7 @@ write_payload_file(rpmfi fi, struct archive *output, char *buf, const bool writi
 int
 unpack_rpm_payload(const char *rpm, const char *dest, const bool verbose)
 {
-    rpmts ts;
-    rpmVSFlags vsflags = RPMVSF_MASK_NODIGESTS | RPMVSF_MASK_NOSIGNATURES | RPMVSF_NOHDRCHK;
-    Header hdr = NULL;
-    FD_t fdi = NULL;
-    FD_t gzdi = NULL;
-    const char *compr = NULL;
-    char *rpmio_flags = NULL;
+    struct payload_reader pr;
     rpmfiles files = NULL;
     rpmfi fi = NULL;
     struct archive *output = NULL;
@@ -165,71 +269,15 @@ unpack_rpm_payload(const char *rpm, const char *dest, const bool verbose)
     }
 
     memset(cwd, '\0', sizeof(cwd));
+    memset(&pr, '\0', sizeof(pr));
 
-    /* create librpm widgets */
-    ts = rpmtsCreate();
-    rpmtsSetVSFlags(ts, vsflags);
-
-    /* open the package */
-    fdi = Fopen(rpm, "r.ufdio");
-
-    if (fdi == NULL || Ferror(fdi)) {
-        warnx(_("Fopen failed for %s: %s"), rpm, Fstrerror(fdi));
-
-        if (fdi) {
-            Fclose(fdi);
-        }
-
-        fdi = NULL;
+    if (open_payload(rpm, &pr) != 0) {
         goto cleanup;
     }
 
-    rc = rpmReadPackageFile(ts, fdi, rpm, &hdr);
-
-    /* librpm says why, errno here is left over from something else */
-    if (rc == RPMRC_NOTFOUND || rc == RPMRC_FAIL) {
-        warnx(_("*** %s is not a valid RPM"), rpm);
-        Fclose(fdi);
-        fdi = NULL;
-        goto cleanup;
-    }
-
-    /* determine how to read the payload */
-    compr = headerGetString(hdr, RPMTAG_PAYLOADCOMPRESSOR);
-
-    /* default to "gzip" for compr */
-    if (compr == NULL) {
-        compr = "gzip";
-    }
-
-    /* build the flags for librpm */
-    xasprintf(&rpmio_flags, "r.%s", compr);
-
-    /* open the payload */
-    gzdi = Fdopen(fdi, rpmio_flags);
-    free(rpmio_flags);
-
-    if (gzdi == NULL) {
-        warnx("*** Fdopen: %s", Fstrerror(fdi));
-        goto cleanup;
-    }
-
-    files = rpmfilesNew(NULL, hdr, 0, RPMFI_KEEPHEADER);
-
-    if (files == NULL) {
-        warnx("*** rpmfilesNew returned NULL");
-        goto cleanup;
-    }
-
+    files = pr.files;
+    fi = pr.fi;
     expected = payload_entries(files);
-
-    /* a hardlink names an earlier entry, so the content comes first */
-    fi = rpmfiNewArchiveReader(gzdi, files, RPMFI_ITER_READ_ARCHIVE_CONTENT_FIRST);
-
-    if (fi == NULL) {
-        warnx("*** rpmfiNewArchiveReader returned NULL");
-        goto cleanup;
-    }
 
     /* the entry paths are relative, so we work from dest */
     if (getcwd(cwd, PATH_MAX) == NULL) {
@@ -370,12 +418,6 @@ unpack_rpm_payload(const char *rpm, const char *dest, const bool verbose)
     }
 
 cleanup:
-    if (gzdi) {
-        Fclose(gzdi);
-    } else if (fdi) {
-        Fclose(fdi);
-    }
-
     free(buf);
     free(hardlink);
 
@@ -387,10 +429,7 @@ cleanup:
         archive_write_free(output);
     }
 
-    rpmfilesFree(files);
-    rpmfiFree(fi);
-    headerFree(hdr);
-    rpmtsFree(ts);
+    close_payload(&pr);
 
     /* change back to original directory */
     if (changed_dir && chdir(cwd) != 0) {
