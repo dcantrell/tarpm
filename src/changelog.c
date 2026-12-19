@@ -55,6 +55,33 @@ timestamp_to_changelog_date(uint32_t timestamp, locale_t cee)
 }
 
 /*
+ * strptime() in the C locale.  The day and month names in a changelog
+ * date are English whatever locale the user runs in, so "%a" and "%b"
+ * have to be read in the C locale.  We switch only around the call so
+ * our warnings still come out in the language of the user.  With no
+ * cee we fall back to the current locale.
+ */
+static char *
+c_strptime(const char *s, const char *format, struct tm *tm, locale_t cee)
+{
+    char *result = NULL;
+    locale_t old = (locale_t) 0;
+
+    if (cee == (locale_t) 0) {
+        return strptime(s, format, tm);
+    }
+
+    old = uselocale(cee);
+    result = strptime(s, format, tm);
+
+    if (old != (locale_t) 0) {
+        uselocale(old);
+    }
+
+    return result;
+}
+
+/*
  * Parse RPM changelog date format back to Unix timestamp.
  * Input formats:
  *   - Original (4 words): "Wed Jul 29 2020"
@@ -65,7 +92,7 @@ timestamp_to_changelog_date(uint32_t timestamp, locale_t cee)
  * convention.  Extended format uses the specified time and timezone.
  */
 static int
-changelog_date_to_timestamp(const char *changelog_date, uint32_t *timestamp)
+changelog_date_to_timestamp(const char *changelog_date, locale_t cee, uint32_t *timestamp)
 {
     struct tm tm_info = {0};
     int64_t t = 0;
@@ -84,7 +111,7 @@ changelog_date_to_timestamp(const char *changelog_date, uint32_t *timestamp)
     }
 
     /* Try extended format first: "Day Mon DD HH:MM:SS TZ YYYY" */
-    result = strptime(changelog_date, "%a %b %d %H:%M:%S", &tm_info);
+    result = c_strptime(changelog_date, "%a %b %d %H:%M:%S", &tm_info, cee);
 
     if (result != NULL) {
         /* Extended format - need to handle timezone and year */
@@ -176,7 +203,7 @@ changelog_date_to_timestamp(const char *changelog_date, uint32_t *timestamp)
         /* Try original format: "Day Mon DD YYYY" */
         memset(&tm_info, 0, sizeof(tm_info));
 
-        if (strptime(changelog_date, "%a %b %d %Y", &tm_info) == NULL) {
+        if (c_strptime(changelog_date, "%a %b %d %Y", &tm_info, cee) == NULL) {
             return -1;
         }
 
@@ -476,6 +503,8 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
     const char *name = NULL;
     uint32_t timestamp = 0;
     char *changelog_text = NULL;
+    locale_t cee = (locale_t) 0;
+    int r = 0;
 
     if (tags == NULL || changelog == NULL) {
         return 0;
@@ -489,6 +518,14 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
 
     if (count == 0) {
         return 0;
+    }
+
+    /* changelog dates are written in the C locale, so we read them in it */
+    errno = 0;
+    cee = newlocale(LC_TIME_MASK, "C", (locale_t) 0);
+
+    if (cee == (locale_t) 0) {
+        warn("newlocale");
     }
 
     /* Create the three arrays */
@@ -515,19 +552,21 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
         if (!json_object_object_get_ex(entry, "timestamp", &obj)) {
             warnx(_("*** changelog entry %zu carries no timestamp"), i);
             free_changelog_arrays(times, names, texts);
-            return -1;
+            r = -1;
+            goto cleanup;
         }
 
         s = json_object_get_string(obj);
 
-        if (changelog_date_to_timestamp(s, &timestamp) == -1) {
+        if (changelog_date_to_timestamp(s, cee, &timestamp) == -1) {
             if (s == NULL) {
                 s = "";
             }
 
             warnx(_("*** unable to read the changelog date \"%s\""), s);
             free_changelog_arrays(times, names, texts);
-            return -1;
+            r = -1;
+            goto cleanup;
         }
 
         /* Get name */
@@ -542,7 +581,8 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
             if (changelog_text == NULL) {
                 warnx(_("*** changelog entry %zu has text that is not an array of strings"), i);
                 free_changelog_arrays(times, names, texts);
-                return -1;
+                r = -1;
+                goto cleanup;
             }
         }
 
@@ -561,7 +601,7 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
     /* rpm turns away a header carrying a tag with a count of zero */
     if (json_object_array_length(times) == 0) {
         free_changelog_arrays(times, names, texts);
-        return 0;
+        goto cleanup;
     }
 
     /* Create the CHANGELOGTIME tag entry */
@@ -585,7 +625,12 @@ add_changelog_tags(struct json_object *tags, struct json_object *changelog)
     json_object_object_add(entry, "value", texts);
     json_object_array_add(tags, entry);
 
-    return 0;
+cleanup:
+    if (cee != (locale_t) 0) {
+        freelocale(cee);
+    }
+
+    return r;
 }
 
 /*
