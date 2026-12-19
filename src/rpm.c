@@ -13,8 +13,10 @@
  */
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <err.h>
 #include <limits.h>
 #include <archive.h>
@@ -436,6 +438,407 @@ cleanup:
         warn("chdir");
         ret = -1;
     }
+
+    return ret;
+}
+
+/*
+ * Write all len bytes of buf to fd.  Returns 0 on success and -1 with
+ * errno set on failure.
+ */
+static int
+write_all(const int fd, const char *buf, size_t len)
+{
+    ssize_t n = 0;
+
+    while (len > 0) {
+        n = write(fd, buf, len);
+
+        if (n == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            return -1;
+        }
+
+        buf += n;
+        len -= (size_t) n;
+    }
+
+    return 0;
+}
+
+/*
+ * Copy the data of the current payload entry to fd.  Returns 0 on
+ * success, -1 with errno set when the write failed and -2 when the
+ * payload could not be read.  Either failure ends the run, so we do
+ * not bother reading the rest of the entry.
+ */
+static int
+copy_payload_data(rpmfi fi, const int fd, char *buf)
+{
+    rpm_loff_t left = 0;
+    size_t len = 0;
+    ssize_t got = 0;
+
+    left = rpmfiFSize(fi);
+
+    while (left) {
+        if (left > BUFSIZ) {
+            len = BUFSIZ;
+        } else {
+            len = left;
+        }
+
+        /* rpm 4.14 returns size_t here and later releases ssize_t */
+        got = rpmfiArchiveRead(fi, buf, len);
+
+        if (got != (ssize_t) len) {
+            warnx(_("*** error reading file from RPM payload"));
+            return -2;
+        }
+
+        if (write_all(fd, buf, len) == -1) {
+            return -1;
+        }
+
+        left -= len;
+    }
+
+    return 0;
+}
+
+/*
+ * Copy what copy_payload_data() put in the file from to fd.  Returns
+ * 0 on success and -1 on failure after warning why.
+ */
+static int
+copy_back(const int from, const int fd, char *buf)
+{
+    ssize_t n = 0;
+
+    if (lseek(from, 0, SEEK_SET) == -1) {
+        warn("lseek");
+        return -1;
+    }
+
+    while ((n = read(from, buf, BUFSIZ)) != 0) {
+        if (n == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            warn("read");
+            return -1;
+        }
+
+        if (write_all(fd, buf, (size_t) n) == -1) {
+            warn("write");
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Pick the files in the header the members name.  A member names a
+ * file when the two match once skip_root() is done with them.  Only a
+ * regular file in the payload has data to write, so anything else is
+ * an error.  selected gets set for the files we write.  Returns the
+ * number of files selected, and sets *ret to -1 for a member that
+ * names nothing we can write.
+ */
+static int
+select_members(rpmfiles files, char * const *members, const size_t nmembers, bool *selected, int *ret)
+{
+    int fx = 0;
+    int nfiles = 0;
+    int nselected = 0;
+    size_t m = 0;
+    bool *found = NULL;
+    bool want = false;
+    char *fn = NULL;
+    rpm_mode_t mode = 0;
+
+    found = xcalloc(nmembers, sizeof(*found));
+    nfiles = rpmfilesFC(files);
+
+    for (fx = 0; fx < nfiles; fx++) {
+        fn = rpmfilesFN(files, fx);
+
+        if (fn == NULL) {
+            continue;
+        }
+
+        want = false;
+
+        for (m = 0; m < nmembers; m++) {
+            if (members[m] == NULL || *members[m] == '\0') {
+                continue;
+            }
+
+            if (!strcmp(skip_root(fn), skip_root(members[m]))) {
+                found[m] = true;
+                want = true;
+            }
+        }
+
+        if (!want) {
+            free(fn);
+            continue;
+        }
+
+        mode = rpmfilesFMode(files, fx);
+
+        if (rpmfilesFFlags(files, fx) & RPMFILE_GHOST) {
+            warnx_escaped(_("*** %s is a %%ghost file and not in the payload"), fn);
+            *ret = -1;
+        } else if (S_ISDIR(mode)) {
+            warnx_escaped(_("*** %s is a directory"), fn);
+            *ret = -1;
+        } else if (!S_ISREG(mode)) {
+            warnx_escaped(_("*** %s is not a regular file"), fn);
+            *ret = -1;
+        } else {
+            selected[fx] = true;
+            nselected++;
+        }
+
+        free(fn);
+    }
+
+    for (m = 0; m < nmembers; m++) {
+        if (!found[m]) {
+            warnx_escaped(_("*** %s is not in the package"), str_or_empty(members[m]));
+            *ret = -1;
+        }
+    }
+
+    free(found);
+    return nselected;
+}
+
+/* Print the name of a file we write with -v */
+static void
+verbose_member(rpmfiles files, const int fx)
+{
+    char *fn = NULL;
+
+    if (!verbose) {
+        return;
+    }
+
+    fn = rpmfilesFN(files, fx);
+    verbose_detail("./%s", skip_root(fn));
+    free(fn);
+    return;
+}
+
+/*
+ * Write the data of the payload files the members name to standard
+ * output.  The files come out in the order the payload holds them,
+ * the way tar(1) does it.  librpm reads every payload, so we do not
+ * bother with libarchive here.  A hard link set carries its data once,
+ * so when more than one of its names was asked for we keep the data
+ * in a temporary file and write it out once for each.  Returns 0 if
+ * every member was written and -1 otherwise.
+ */
+int
+unpack_to_stdout(const char *rpm, char * const *members, const size_t nmembers)
+{
+    struct payload_reader pr;
+    bool *selected = NULL;
+    bool *done = NULL;
+    int *targets = NULL;
+    int ntargets = 0;
+    int nselected = 0;
+    int ndone = 0;
+    int nfiles = 0;
+    int fx = 0;
+    int i = 0;
+    int r = 0;
+    int rc = 0;
+    int ret = 0;
+    int out = STDOUT_FILENO;
+    uint32_t j = 0;
+    uint32_t nlinks = 0;
+    const int *links = NULL;
+    bool fatal = false;
+    char *buf = NULL;
+    char *fn = NULL;
+    char *errstr = NULL;
+    FILE *tmp = NULL;
+
+    if (rpm == NULL || members == NULL || nmembers == 0) {
+        return -1;
+    }
+
+    memset(&pr, '\0', sizeof(pr));
+
+    if (open_payload(rpm, &pr) != 0) {
+        ret = -1;
+        goto cleanup;
+    }
+
+    /* one more so a package with no files still gets a buffer */
+    nfiles = rpmfilesFC(pr.files);
+
+    if (nfiles < 0) {
+        nfiles = 0;
+    }
+
+    selected = xcalloc((size_t) nfiles + 1, sizeof(*selected));
+    done = xcalloc((size_t) nfiles + 1, sizeof(*done));
+    targets = xcalloc((size_t) nfiles + 1, sizeof(*targets));
+
+    nselected = select_members(pr.files, members, nmembers, selected, &ret);
+
+    /* nothing to write means no reason to read the payload */
+    if (nselected == 0) {
+        goto cleanup;
+    }
+
+    verbose_stage(_("Writing to standard output from %s"), rpm);
+    buf = xalloc(BUFSIZ);
+
+    while (ndone < nselected) {
+        rc = rpmfiNext(pr.fi);
+
+        if (rc == RPMERR_ITER_END) {
+            break;
+        }
+
+        /* a bad or truncated payload is an error, not the end */
+        if (rc < 0) {
+            errstr = rpmfileStrerror(rc);
+            warnx(_("*** error reading RPM payload: %s"), errstr);
+            free(errstr);
+            fatal = true;
+            break;
+        }
+
+        if (!S_ISREG(rpmfiFMode(pr.fi))) {
+            continue;
+        }
+
+        /* the first link carries the content and the rest name it */
+        ntargets = 0;
+
+        if (rpmfiFNlink(pr.fi) > 1) {
+            if (!rpmfiArchiveHasContent(pr.fi)) {
+                continue;
+            }
+
+            nlinks = rpmfiFLinks(pr.fi, &links);
+
+            for (j = 0; links != NULL && j < nlinks; j++) {
+                fx = links[j];
+
+                if (fx >= 0 && fx < nfiles && selected[fx] && !done[fx]) {
+                    done[fx] = true;
+                    targets[ntargets++] = fx;
+                }
+            }
+        } else {
+            fx = rpmfiFX(pr.fi);
+
+            if (fx >= 0 && fx < nfiles && selected[fx] && !done[fx]) {
+                done[fx] = true;
+                targets[ntargets++] = fx;
+            }
+        }
+
+        if (ntargets == 0) {
+            continue;
+        }
+
+        /* an empty file has no data to copy or buffer */
+        if (rpmfiFSize(pr.fi) == 0) {
+            for (i = 0; i < ntargets; i++) {
+                verbose_member(pr.files, targets[i]);
+            }
+
+            ndone += ntargets;
+            continue;
+        }
+
+        /* two names for the same data need the data twice */
+        if (ntargets == 1) {
+            out = STDOUT_FILENO;
+            verbose_member(pr.files, targets[0]);
+        } else {
+            tmp = tmpfile();
+
+            if (tmp == NULL) {
+                warn("tmpfile");
+                fatal = true;
+                break;
+            }
+
+            out = fileno(tmp);
+        }
+
+        r = copy_payload_data(pr.fi, out, buf);
+
+        if (r == -1) {
+            warn("write");
+        }
+
+        if (r != 0) {
+            fatal = true;
+            break;
+        }
+
+        for (i = 0; i < ntargets; i++) {
+            if (tmp != NULL) {
+                verbose_member(pr.files, targets[i]);
+
+                if (copy_back(fileno(tmp), STDOUT_FILENO, buf) == -1) {
+                    fatal = true;
+                    break;
+                }
+            }
+
+            ndone++;
+        }
+
+        if (tmp != NULL) {
+            fclose(tmp);
+            tmp = NULL;
+        }
+
+        if (fatal) {
+            break;
+        }
+    }
+
+    if (fatal) {
+        ret = -1;
+        goto cleanup;
+    }
+
+    /* a selected file the payload never handed us */
+    for (fx = 0; fx < nfiles; fx++) {
+        if (selected[fx] && !done[fx]) {
+            fn = rpmfilesFN(pr.files, fx);
+            warnx_escaped(_("*** %s is missing from the RPM payload"), fn);
+            free(fn);
+            ret = -1;
+        }
+    }
+
+cleanup:
+    if (tmp != NULL) {
+        fclose(tmp);
+    }
+
+    free(buf);
+    free(selected);
+    free(done);
+    free(targets);
+    close_payload(&pr);
 
     return ret;
 }
