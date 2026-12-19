@@ -178,6 +178,33 @@ reading its metadata does not::
 ``-P`` has nothing to say when there is no payload to write, so tarpm
 says so and carries on.
 
+One file to standard output
+===========================
+
+Sometimes you want one file out of a package and nothing else.
+``-p`` writes the payload files you name to standard output and
+creates neither metadata nor a payload tree::
+
+    $ tarpm -xpf bash-5.3.9-3.fc44.x86_64.rpm /etc/skel/.bashrc | less
+
+A leading ``/`` or ``./`` on the path makes no difference, but the
+name has to match exactly.  There are no wildcards.  Name more than
+one file and they come out back to back, in the order the payload
+holds them, the way ``tar -xO`` does it.  Repeating a path writes it
+only once.  Requesting two different names for the same hard-linked
+file writes the data twice, using a temporary file for the shared data.
+
+Only a regular file has data to write.  A path the package does not
+have, a ``%ghost`` file, a directory, a symlink, or a device node gets
+a line on standard error and tarpm exits non-zero.  It still writes
+the other files you asked for.
+
+``-p`` cannot be used with ``-O``, ``-L``, ``-S``, ``-H``, ``-P``, or
+``-n``, since there is nothing on disk for them to name.  With ``-v``
+the status lines go to standard error so they do not get mixed in to
+the data.
+
+
 The payload
 ===========
 
@@ -284,10 +311,11 @@ uncompressed for those::
 
     >>> Unpacking the uncompressed payload in to /home/you/hello-1.0-1.x86_64/payload
 
-The status lines go to standard output.  When ``-L``, ``-S``, or
-``-H`` sends JSON to standard output, the status lines go to standard
-error instead.  That keeps the JSON clean for a pipe, the same as
-``tar -cvf -`` does with its file list.  Warnings always go to
+The status lines go to standard output.  When ``-p`` is given, or
+``-L``, ``-S``, or ``-H`` sends JSON to standard output, the status
+lines go to standard error instead.  That keeps the data clean for a
+pipe, the same as ``tar -cvf -`` does with its file list.
+Warnings always go to
 standard error.  Paths in the status lines are escaped the same way as
 in the ``-t`` output.
 
