@@ -18,6 +18,7 @@ if python.found()
         'test_header.py',
         'test_format.py',
         'test_extract.py',
+        'test_stdout.py',
         'test_create.py',
         'test_class.py',
         'test_mime.py',
