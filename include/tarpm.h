@@ -173,6 +173,18 @@ char *escape_name(const char *s);
 const char *str_or_empty(const char *s);
 
 /**
+ * @brief Skip the leading "/" and "./" parts of a payload path.
+ *
+ * The header names a file "/usr/bin/foo" and the payload
+ * "./usr/bin/foo".  Both come out as "usr/bin/foo", so they can be
+ * compared with each other and with what the user typed.
+ *
+ * @param path Path to look at.
+ * @return A pointer in to path, or "" when path is NULL.  Do not free it.
+ */
+const char *skip_root(const char *path);
+
+/**
  * @brief Format a message and pass it to warnx() with escape_name()
  *        applied.
  *
