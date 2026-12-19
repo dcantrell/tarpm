@@ -6,6 +6,7 @@
 #include <CUnit/Basic.h>
 #include <time.h>
 #include <string.h>
+#include <locale.h>
 #include <json.h>
 #include "tarpm.h"
 
@@ -522,6 +523,88 @@ test_add_changelog_tags_daylight_saving(void)
     return;
 }
 
+/*
+ * Test add_changelog_tags reads the English day and month names when
+ * the user runs in another locale.  A locale that is not installed is
+ * skipped, so with none of them there is nothing to check.
+ */
+void
+test_add_changelog_tags_other_locale(void)
+{
+    struct json_object *tags = NULL;
+    struct json_object *changelog = NULL;
+    struct json_object *entry = NULL;
+    struct json_object *text = NULL;
+    struct json_object *tag_entry = NULL;
+    struct json_object *tag_value = NULL;
+    const char *orig = NULL;
+    char *saved = NULL;
+    size_t i = 0;
+    size_t j = 0;
+    const char *locales[] = { "cs_CZ.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", NULL };
+    struct {
+        const char *timestamp;
+        int32_t expected;
+    } dates[] = {
+        /* noon UTC */
+        { "Tue Mar 15 2022",                1647345600 },
+        { "Thu Oct 6 06:48:39 UTC 2016",    1475736519 },
+        { NULL, 0 }
+    };
+
+    orig = setlocale(LC_TIME, NULL);
+    TARPM_ASSERT_TRUE(orig != NULL);
+
+    if (orig == NULL) {
+        return;
+    }
+
+    saved = strdup(orig);
+    TARPM_ASSERT_PTR_NOT_NULL(saved);
+
+    if (saved == NULL) {
+        return;
+    }
+
+    for (i = 0; locales[i] != NULL; i++) {
+        if (setlocale(LC_TIME, locales[i]) == NULL) {
+            continue;
+        }
+
+        for (j = 0; dates[j].timestamp != NULL; j++) {
+            tags = json_object_new_array();
+            changelog = json_object_new_array();
+
+            entry = json_object_new_object();
+            json_object_object_add(entry, "timestamp", json_object_new_string(dates[j].timestamp));
+            json_object_object_add(entry, "name", json_object_new_string("John Doe <john@example.com>"));
+            text = json_object_new_array();
+            json_object_array_add(text, json_object_new_string("- Change"));
+            json_object_object_add(entry, "text", text);
+            json_object_array_add(changelog, entry);
+
+            TARPM_ASSERT_EQUAL(add_changelog_tags(tags, changelog), 0);
+            TARPM_ASSERT_EQUAL(json_object_array_length(tags), 3);
+
+            /* with no tags there is no value to look at */
+            if (json_object_array_length(tags) == 3) {
+                tag_entry = json_object_array_get_idx(tags, 0);
+                json_object_object_get_ex(tag_entry, "value", &tag_value);
+                TARPM_ASSERT_EQUAL(json_object_get_int(json_object_array_get_idx(tag_value, 0)),
+                                   dates[j].expected);
+            }
+
+            json_object_put(tags);
+            json_object_put(changelog);
+        }
+    }
+
+    setlocale(LC_TIME, saved);
+    free(saved);
+
+    return;
+}
+
 /* Test add_changelog_tags with a time zone the C library does not know */
 void
 test_add_changelog_tags_unknown_timezone(void)
@@ -678,6 +761,7 @@ get_suite(void)
         CU_add_test(pSuite, "test add_changelog_tags() with unknown timezone", test_add_changelog_tags_unknown_timezone) == NULL ||
         CU_add_test(pSuite, "test add_changelog_tags() with missing name", test_add_changelog_tags_missing_name) == NULL ||
         CU_add_test(pSuite, "test add_changelog_tags() with missing text", test_add_changelog_tags_missing_text) == NULL ||
+        CU_add_test(pSuite, "test add_changelog_tags() in another locale", test_add_changelog_tags_other_locale) == NULL ||
         CU_add_test(pSuite, "test is_changelog_tag() with changelog tags", test_is_changelog_tag_changelog_tags) == NULL ||
         CU_add_test(pSuite, "test is_changelog_tag() with non-changelog tags", test_is_changelog_tag_non_changelog_tags) == NULL) {
         return NULL;
