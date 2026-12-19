@@ -75,6 +75,23 @@ char *xdirname(const char *path);
 int unpack_rpm_payload(const char *rpm, const char *dest, const bool verbose);
 
 /**
+ * @brief Write payload files of an RPM to standard output.
+ *
+ * Each member names a file in the package.  A leading "/" or "./"
+ * makes no difference.  The data of the named files goes to standard
+ * output in the order the payload holds them, the way tar(1) -O does
+ * it.  Multiple names of one hard link set may need a temporary file.
+ * A member that names nothing, a
+ * %ghost file, or something other than a regular file is an error.
+ *
+ * @param rpm Path to the package to read.
+ * @param members Paths of the files to write.
+ * @param nmembers How many paths members holds.
+ * @return 0 if every member was written, -1 otherwise.
+ */
+int unpack_to_stdout(const char *rpm, char * const *members, const size_t nmembers);
+
+/**
  * @brief Return an RPM header struct for the given package filename.
  *
  * @param pkg Path to the package.
@@ -171,6 +188,18 @@ char *escape_name(const char *s);
  * @return s, or the empty string.  Do not free it.
  */
 const char *str_or_empty(const char *s);
+
+/**
+ * @brief Skip the leading "/" and "./" parts of a payload path.
+ *
+ * The header names a file "/usr/bin/foo" and the payload
+ * "./usr/bin/foo".  Both come out as "usr/bin/foo", so they can be
+ * compared with each other and with what the user typed.
+ *
+ * @param path Path to look at.
+ * @return A pointer in to path, or "" when path is NULL.  Do not free it.
+ */
+const char *skip_root(const char *path);
 
 /**
  * @brief Format a message and pass it to warnx() with escape_name()

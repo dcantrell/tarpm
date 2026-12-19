@@ -17,6 +17,9 @@ rpmbuild(1)
 [\f[B]\-H\f[R] \f[I]PATH\f[R]] [\f[B]\-P\f[R] \f[I]DIRNAME\f[R]]
 [\f[B]\-n\f[R]]
 .PP
+\f[B]tarpm\f[R] \f[B]\-x\f[R] \f[B]\-p\f[R] [\f[B]\-v\f[R]]
+\f[B]\-f\f[R] \f[I]RPMFILENAME\f[R] \f[I]PATH\f[R]...
+.PP
 \f[B]tarpm\f[R] \f[B]\-c\f[R] [\f[B]\-v\f[R]] \f[B]\-f\f[R]
 \f[I]RPMFILENAME\f[R]
 [\f[B]\-H\f[R] \f[I]PATH\f[R]] [\f[B]\-P\f[R] \f[I]DIRNAME\f[R]]
@@ -51,7 +54,8 @@ An unknown option, an option missing its argument, or an argument
 \f[B]tarpm\f[R] has no use for prints one error line and exits
 non\-zero.
 \f[B]\-c\f[R] takes one \f[I]DIRECTORY\f[R].
-\f[B]\-t\f[R] and \f[B]\-x\f[R] take none.
+\f[B]\-t\f[R] takes none and \f[B]\-x\f[R] takes none unless
+\f[B]\-p\f[R] is given.
 .TP
 \f[B]\-V\f[R], \f[B]\-\-version\f[R]
 Display version information.
@@ -100,7 +104,8 @@ rpmbuild leaves the tag off an uncompressed payload, so the stage line
 says uncompressed for those.
 Each payload entry gets a line as it is unpacked.
 When \f[B]\-L\f[R], \f[B]\-S\f[R], or \f[B]\-H\f[R] sends JSON to
-standard output, the status lines go to standard error instead.
+standard output, or \f[B]\-p\f[R] sends payload files there, the
+status lines go to standard error instead.
 With \f[B]\-c\f[R] the details name the tags filled in, the files new
 in the payload tree, the files gone from it, the data used as\-is, the
 tags the format adds or drops, the files whose size or contents
@@ -209,6 +214,33 @@ directory is not written through, and \f[B]tarpm\f[R] exits non\-zero.
 .PP
 \f[B]\-P\f[R] has nothing to say when there is no payload to write, so
 \f[B]tarpm\f[R] says so on standard error and carries on.
+.RE
+.TP
+\f[B]\-p\f[R], \f[B]\-\-to\-stdout\f[R]
+Write the data of the payload files named on the command line to
+standard output instead of extracting the package.  May only be used
+when extracting an RPM, and cannot be used with \f[B]\-O\f[R],
+\f[B]\-L\f[R], \f[B]\-S\f[R], \f[B]\-H\f[R], \f[B]\-P\f[R],
+or \f[B]\-n\f[R].  No metadata or payload tree is created.
+.RS
+.PP
+Each \f[I]PATH\f[R] names a file the way the package installs it.  A
+leading \f[CR]/\f[R] or \f[CR]./\f[R] makes no difference, so
+\f[CR]/usr/bin/foo\f[R], \f[CR]./usr/bin/foo\f[R], and
+\f[CR]usr/bin/foo\f[R] all name the same file.  The name has to match
+exactly, there are no wildcards.  Put \f[B]\-\-\f[R] in front of a
+\f[I]PATH\f[R] that starts with a hyphen.
+.PP
+With more than one \f[I]PATH\f[R] the files come out back to back in
+the order the payload holds them, which is what tar(1) does.  Each
+file is written once, however many times it is named.  Two names of
+the same hard link set are two files and each gets the data.
+In that case a temporary file holds one copy of the shared data.
+.PP
+A \f[I]PATH\f[R] the package does not have, a %ghost file, a
+directory, a symlink, or a device node is an error.  \f[B]tarpm\f[R]
+says so on standard error, writes the rest, and exits non\-zero.
+With \f[B]\-v\f[R] the status lines go to standard error.
 .RE
 .TP
 \f[B]\-F\f[R] NUMBER, \f[B]\-\-format\f[R]=NUMBER

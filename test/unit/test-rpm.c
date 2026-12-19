@@ -32,6 +32,19 @@ test_unpack_rpm_payload(void)
 }
 
 void
+test_unpack_to_stdout(void)
+{
+    char *members[] = { "/usr/bin/foo" };
+
+    TARPM_ASSERT_EQUAL(unpack_to_stdout(NULL, NULL, 0), -1);
+    TARPM_ASSERT_EQUAL(unpack_to_stdout("x.rpm", NULL, 1), -1);
+    TARPM_ASSERT_EQUAL(unpack_to_stdout("x.rpm", members, 0), -1);
+    TARPM_ASSERT_EQUAL(unpack_to_stdout(NULL, members, 1), -1);
+
+    return;
+}
+
+void
 test_get_header(void)
 {
     TARPM_ASSERT_TRUE(get_header(NULL) == NULL);
@@ -102,6 +115,7 @@ get_suite(void)
 
     /* add tests to the suite */
     if (CU_add_test(pSuite, "test unpack_rpm_payload()", test_unpack_rpm_payload) == NULL ||
+        CU_add_test(pSuite, "test unpack_to_stdout()", test_unpack_to_stdout) == NULL ||
         CU_add_test(pSuite, "test get_header()", test_get_header) == NULL ||
         CU_add_test(pSuite, "test get_rpmtag_str()", test_get_rpmtag_str) == NULL ||
         CU_add_test(pSuite, "test get_header_arch()", test_get_header_arch) == NULL ||

@@ -222,6 +222,27 @@ test_str_or_empty(void)
     return;
 }
 
+/* Test skip_root() takes off every leading "/" and "./" */
+void
+test_skip_root(void)
+{
+    const char *s = "usr/bin/foo";
+
+    TARPM_ASSERT_STRING_EQUAL(skip_root(NULL), "");
+    TARPM_ASSERT_STRING_EQUAL(skip_root(""), "");
+    TARPM_ASSERT_TRUE(skip_root(s) == s);
+    TARPM_ASSERT_STRING_EQUAL(skip_root("/usr/bin/foo"), "usr/bin/foo");
+    TARPM_ASSERT_STRING_EQUAL(skip_root("./usr/bin/foo"), "usr/bin/foo");
+    TARPM_ASSERT_STRING_EQUAL(skip_root(".//./usr/bin/foo"), "usr/bin/foo");
+    TARPM_ASSERT_STRING_EQUAL(skip_root("//usr/bin/foo"), "usr/bin/foo");
+
+    /* a dotfile keeps its dot */
+    TARPM_ASSERT_STRING_EQUAL(skip_root("./.bashrc"), ".bashrc");
+    TARPM_ASSERT_STRING_EQUAL(skip_root("../foo"), "../foo");
+
+    return;
+}
+
 /* Test human_size() picks the unit and rounds to one place */
 void
 test_human_size(void)
@@ -317,6 +338,7 @@ get_suite(void)
         CU_add_test(pSuite, "test strsplit()", test_strsplit) == NULL ||
         CU_add_test(pSuite, "test escape_name()", test_escape_name) == NULL ||
         CU_add_test(pSuite, "test str_or_empty()", test_str_or_empty) == NULL ||
+        CU_add_test(pSuite, "test skip_root()", test_skip_root) == NULL ||
         CU_add_test(pSuite, "test human_size()", test_human_size) == NULL ||
         CU_add_test(pSuite, "test verbose_stage() and verbose_detail()", test_verbose_lines) == NULL) {
         return NULL;

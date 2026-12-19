@@ -169,6 +169,33 @@ warn_escaped(const char *fmt, ...)
     return;
 }
 
+/*
+ * Skip the leading "/" and "./" parts of a payload path, so
+ * "/usr/bin/foo", "./usr/bin/foo", and "usr/bin/foo" all come out as
+ * "usr/bin/foo".  The payload stores "./usr/bin/foo" and the header
+ * "/usr/bin/foo", so this is what we compare.  Gives back a pointer in
+ * to path, or "" when path is NULL.
+ */
+const char *
+skip_root(const char *path)
+{
+    if (path == NULL) {
+        return "";
+    }
+
+    while (true) {
+        if (*path == '/') {
+            path++;
+        } else if (path[0] == '.' && path[1] == '/') {
+            path += 2;
+        } else {
+            break;
+        }
+    }
+
+    return path;
+}
+
 /* Give back s, or "" when s is NULL, for callers that compare strings. */
 const char *
 str_or_empty(const char *s)
